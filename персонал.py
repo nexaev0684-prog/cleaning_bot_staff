@@ -7,29 +7,30 @@ import time
 import threading
 import random
 
-# ТОКЕН ВТОРОГО БОТА (ДЛЯ ПЕРСОНАЛА)
+# ТОКЕН БОТА ДЛЯ ПЕРСОНАЛА
 TOKEN = "8627698705:AAFOFLtsWYf_DqbdUyYdpIX0uci5cwNGuPU"
 bot = telebot.TeleBot(TOKEN)
 
 MANAGER_PASSWORD = "manager2026"
 STAFF_PASSWORD = "staff2026"
 
-# Общая папка для обмена данными (должна быть одинаковой с клиентским ботом)
+# Процент выплаты сотруднику (40% от суммы заказа)
+STAFF_PERCENT = 40
+COMPANY_PERCENT = 60
+
+# Общая папка для обмена данными
 SHARED_FOLDER = "/home/container/shared_data"
 NEW_ORDERS_FILE = os.path.join(SHARED_FOLDER, "new_orders.json")
 ACTIVE_ORDERS_FILE = os.path.join(SHARED_FOLDER, "active_orders.json")
 ARCHIVE_FILE = os.path.join(SHARED_FOLDER, "archive.json")
 STAFF_FILE = os.path.join(SHARED_FOLDER, "staff.json")
 
-# Создаем папку если её нет
 if not os.path.exists(SHARED_FOLDER):
     os.makedirs(SHARED_FOLDER)
 
 USERS_DATA = {}
 
-# ============ РАБОТА С ФАЙЛАМИ ============
 def load_new_orders():
-    """Загружает новые заказы от клиентов"""
     if os.path.exists(NEW_ORDERS_FILE):
         with open(NEW_ORDERS_FILE, 'r', encoding='utf-8') as f:
             return json.load(f)
@@ -70,12 +71,17 @@ def save_staff(staff):
         json.dump(staff, f, ensure_ascii=False, indent=2)
 
 def format_price(price):
-    """Форматирует цену"""
     return f"{int(price)}₽"
 
-# ============ ФУНКЦИЯ ПРОВЕРКИ НОВЫХ ЗАКАЗОВ ============
+def calculate_staff_payment(order_total):
+    """Расчет выплаты сотруднику (40% от суммы заказа)"""
+    return int(order_total * STAFF_PERCENT / 100)
+
+def calculate_company_profit(order_total):
+    """Расчет прибыли компании (60% от суммы заказа)"""
+    return order_total - calculate_staff_payment(order_total)
+
 def check_new_orders():
-    """Функция для периодической проверки новых заказов"""
     last_checked_count = 0
     
     while True:
@@ -83,39 +89,42 @@ def check_new_orders():
             new_orders = load_new_orders()
             current_count = len(new_orders)
             
-            # Если появились новые заказы
             if current_count > last_checked_count:
                 managers = load_staff()
                 for manager_id, manager in managers.items():
                     if manager.get('role') == 'manager':
                         for order in new_orders[last_checked_count:]:
+                            staff_payment = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
+                            company_profit = order.get('company_profit', calculate_company_profit(order.get('total', 0)))
+                            
                             text = f"""🔔 *НОВЫЙ ЗАКАЗ #{order.get('order_id')}!*
 
 👤 Клиент: {order.get('name')}
 📞 Телефон: {order.get('phone')}
 🏠 Адрес: {order.get('address')}
 📝 Услуга: {order.get('service_name')}
-💰 Сумма: {format_price(order.get('total'))}
+💰 Сумма заказа: {format_price(order.get('total'))}
+🧹 Выплата сотруднику: {format_price(staff_payment)}
+🏢 Прибыль компании: {format_price(company_profit)}
 
 📊 Детали: {order.get('details')}
 
 📌 Зайдите в раздел "Новые заявки" для распределения"""
                             try:
-                                bot.send_message(manager_id, text, parse_mode="Markdown")
+                                bot.send_message(int(manager_id), text, parse_mode="Markdown")
                             except:
                                 pass
                 
                 last_checked_count = current_count
             
-            time.sleep(5)  # Проверяем каждые 5 секунд
+            time.sleep(5)
         except Exception as e:
             print(f"Ошибка при проверке заказов: {e}")
             time.sleep(5)
 
-# Запускаем поток для проверки новых заказов
+# Запускаем поток проверки
 threading.Thread(target=check_new_orders, daemon=True).start()
 
-# ============ КЛАВИАТУРЫ ============
 def main_keyboard():
     keyboard = InlineKeyboardMarkup(row_width=2)
     btn_staff = InlineKeyboardButton("🧹 СОТРУДНИК", callback_data="mode_staff")
@@ -179,14 +188,69 @@ def archive_actions_keyboard(order_id):
 @bot.message_handler(commands=['start'])
 def start(message):
     user_id = message.from_user.id
-    if user_id in USERS_DATA:
-        del USERS_DATA[user_id]
+    username = message.from_user.username or "пользователь"
+    
+    if str(user_id) in USERS_DATA:
+        del USERS_DATA[str(user_id)]
+    
+    welcome_text = f"""👋 *Добро пожаловать в панель управления!*
+
+Здравствуйте, @{username}!
+
+Это бот для управления заказами клининговой компании **"С Любовью"**.
+
+*Система оплаты:*
+🧹 Сотрудник получает *{STAFF_PERCENT}%* от суммы заказа
+🏢 Компания получает *{COMPANY_PERCENT}%* от суммы заказа
+
+*Выберите режим работы:*
+
+🧹 *СОТРУДНИК* - для исполнителей заказов
+📊 *МЕНЕДЖЕР* - для распределения заказов
+
+Для входа потребуется пароль:
+• Сотрудник: {STAFF_PASSWORD}
+• Менеджер: {MANAGER_PASSWORD}
+
+Выберите режим:"""
     
     bot.send_message(
         user_id, 
-        "👋 Добро пожаловать в панель управления!\n\nВыберите режим:",
+        welcome_text,
+        parse_mode="Markdown",
         reply_markup=main_keyboard()
     )
+
+@bot.message_handler(commands=['help'])
+def help_command(message):
+    help_text = f"""📚 *Справка по боту*
+
+*Система оплаты:*
+• Сотрудник получает *{STAFF_PERCENT}%* от суммы заказа
+• Компания получает *{COMPANY_PERCENT}%* от суммы заказа
+
+*Режимы работы:*
+
+🧹 *Сотрудник:*
+• Мои заказы - просмотр назначенных заказов
+• Завершенные - история выполненных заказов
+• Моя статистика - сумма заработка
+
+📊 *Менеджер:*
+• Новые заявки - просмотр заказов от клиентов
+• Распределить - назначить заказы сотрудникам
+• Активные заказы - заказы в работе
+• Архив - завершенные заказы
+• Финансовая статистика - общая аналитика
+• Статистика сотрудников - отчет по каждому
+• Сотрудники - список персонала
+• Добавить сотрудника - регистрация нового
+
+*Пароли по умолчанию:*
+• Сотрудник: {STAFF_PASSWORD}
+• Менеджер: {MANAGER_PASSWORD}"""
+    
+    bot.send_message(message.chat.id, help_text, parse_mode="Markdown")
 
 @bot.callback_query_handler(func=lambda call: True)
 def handle_callback(call):
@@ -195,26 +259,28 @@ def handle_callback(call):
     
     try:
         if data == "mode_staff":
-            USERS_DATA[user_id] = {'step': 'staff_auth'}
+            USERS_DATA[str(user_id)] = {'step': 'staff_auth'}
             bot.edit_message_text(
-                "🧹 Режим СОТРУДНИК\n\nВведите пароль:",
+                "🧹 *Режим СОТРУДНИК*\n\nВведите пароль:",
                 user_id,
-                call.message.message_id
+                call.message.message_id,
+                parse_mode="Markdown"
             )
             bot.answer_callback_query(call.id)
         
         elif data == "mode_manager":
-            USERS_DATA[user_id] = {'step': 'manager_auth'}
+            USERS_DATA[str(user_id)] = {'step': 'manager_auth'}
             bot.edit_message_text(
-                "📊 Режим МЕНЕДЖЕР\n\nВведите пароль:",
+                "📊 *Режим МЕНЕДЖЕР*\n\nВведите пароль:",
                 user_id,
-                call.message.message_id
+                call.message.message_id,
+                parse_mode="Markdown"
             )
             bot.answer_callback_query(call.id)
         
         elif data == "back_to_main":
-            if user_id in USERS_DATA:
-                del USERS_DATA[user_id]
+            if str(user_id) in USERS_DATA:
+                del USERS_DATA[str(user_id)]
             bot.edit_message_text(
                 "👋 Выберите режим:",
                 user_id,
@@ -231,13 +297,18 @@ def handle_callback(call):
                 bot.send_message(user_id, "📭 *Нет новых заявок*", parse_mode="Markdown")
             else:
                 for order in new_orders:
+                    staff_payment = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
+                    company_profit = order.get('company_profit', calculate_company_profit(order.get('total', 0)))
+                    
                     text = f"""📋 *Заявка #{order.get('order_id')}*
 
 👤 Клиент: {order.get('name')}
 📞 Телефон: {order.get('phone')}
 🏠 Адрес: {order.get('address')}
 📝 Услуга: {order.get('service_name')}
-💰 *Сумма:* {format_price(order.get('total'))}
+💰 *Сумма заказа:* {format_price(order.get('total'))}
+🧹 *Выплата сотруднику:* {format_price(staff_payment)}
+🏢 *Прибыль компании:* {format_price(company_profit)}
 
 📊 Детали: {order.get('details')}
 🕐 Создана: {order.get('created_at')}"""
@@ -251,9 +322,11 @@ def handle_callback(call):
                 bot.send_message(user_id, "📭 *Нет заявок для распределения*", parse_mode="Markdown")
             else:
                 for order in new_orders:
+                    staff_payment = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
                     text = f"""📋 *Заявка #{order.get('order_id')}*
 👤 {order.get('name')}
-💰 {format_price(order.get('total'))}
+💰 Сумма: {format_price(order.get('total'))}
+🧹 Выплата: {format_price(staff_payment)}
 📝 {order.get('service_name')}
 
 Выберите сотрудника:"""
@@ -265,7 +338,6 @@ def handle_callback(call):
             staff_id = parts[2]
             order_id = parts[3]
             
-            # Находим заказ в новых
             new_orders = load_new_orders()
             order_to_assign = None
             for order in new_orders:
@@ -274,11 +346,9 @@ def handle_callback(call):
                     break
             
             if order_to_assign:
-                # Удаляем из новых
                 new_orders = [o for o in new_orders if str(o.get('order_id')) != order_id]
                 save_new_orders(new_orders)
                 
-                # Добавляем в активные
                 active_orders = load_active_orders()
                 order_to_assign['status'] = 'assigned'
                 order_to_assign['assigned_to'] = staff_id
@@ -286,22 +356,24 @@ def handle_callback(call):
                 active_orders.append(order_to_assign)
                 save_active_orders(active_orders)
                 
-                # Уведомляем сотрудника
                 staff_list = load_staff()
                 if staff_id in staff_list:
+                    staff_payment = order_to_assign.get('staff_payment', calculate_staff_payment(order_to_assign.get('total', 0)))
+                    
                     staff_text = f"""🔔 *Вам назначен новый заказ!*
 
 📋 Заказ #{order_id}
 👤 Клиент: {order_to_assign.get('name')}
 🏠 Адрес: {order_to_assign.get('address')}
 📝 Услуга: {order_to_assign.get('service_name')}
-💰 *Сумма:* {format_price(order_to_assign.get('total'))}
+💰 *Сумма заказа:* {format_price(order_to_assign.get('total'))}
+🧹 *Ваша выплата:* {format_price(staff_payment)} ({STAFF_PERCENT}%)
 
 📊 Детали: {order_to_assign.get('details')}
 
 ✅ Пожалуйста, свяжитесь с клиентом!"""
                     try:
-                        bot.send_message(staff_id, staff_text, parse_mode="Markdown", 
+                        bot.send_message(int(staff_id), staff_text, parse_mode="Markdown", 
                                        reply_markup=staff_order_keyboard(order_id))
                     except Exception as e:
                         print(f"Ошибка при отправке уведомления: {e}")
@@ -318,15 +390,19 @@ def handle_callback(call):
                 staff_list = load_staff()
                 for order in active_orders:
                     staff_name = staff_list.get(order.get('assigned_to'), {}).get('name', 'Неизвестно')
+                    status_emoji = "🔄 В работе" if order.get('status') == 'in_progress' else "📋 Назначен"
+                    staff_payment = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
+                    
                     text = f"""📦 *Заказ #{order.get('order_id')}*
 
 👤 Клиент: {order.get('name')}
 🧹 Сотрудник: {staff_name}
 📞 Телефон: {order.get('phone')}
 🏠 Адрес: {order.get('address')}
-📝 Статус: {'В работе' if order.get('status') == 'in_progress' else 'Назначен'}
+📝 Статус: {status_emoji}
 
-💰 Сумма: {format_price(order.get('total'))}
+💰 Сумма заказа: {format_price(order.get('total'))}
+🧹 Выплата сотруднику: {format_price(staff_payment)} ({STAFF_PERCENT}%)
 🕐 Назначен: {order.get('assigned_at')}"""
                     bot.send_message(user_id, text, parse_mode="Markdown")
             bot.answer_callback_query(call.id)
@@ -337,11 +413,13 @@ def handle_callback(call):
                 bot.send_message(user_id, "🗄️ *Архив пуст*", parse_mode="Markdown")
             else:
                 for order in archive:
+                    staff_payment = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
                     text = f"""📦 *Архивная заявка #{order.get('order_id')}*
 
 👤 Клиент: {order.get('name')}
 📝 Услуга: {order.get('service_name')}
 💰 Сумма: {format_price(order.get('total'))}
+🧹 Выплата сотруднику: {format_price(staff_payment)} ({STAFF_PERCENT}%)
 📌 Статус: {order.get('status')}
 📅 Завершена: {order.get('completed_at', order.get('archived_at', 'Не указано'))}"""
                     bot.send_message(user_id, text, parse_mode="Markdown", reply_markup=archive_actions_keyboard(order.get('order_id')))
@@ -358,11 +436,9 @@ def handle_callback(call):
                     break
             
             if order_to_return:
-                # Удаляем из архива
                 archive = [o for o in archive if str(o.get('order_id')) != order_id]
                 save_archive(archive)
                 
-                # Добавляем в новые
                 new_orders = load_new_orders()
                 order_to_return['status'] = 'new'
                 order_to_return['returned_from_archive'] = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -390,17 +466,20 @@ def handle_callback(call):
             total_completed_value = sum(o.get('total', 0) for o in archive)
             total_active_value = sum(o.get('total', 0) for o in active_orders)
             
-            # Статистика по сотрудникам
+            total_staff_paid = sum(o.get('staff_payment', calculate_staff_payment(o.get('total', 0))) for o in archive)
+            total_company_profit = total_completed_value - total_staff_paid
+            
             staff_stats = ""
             for staff_id, staff in staff_list.items():
                 if staff.get('role') == 'staff':
                     completed = [o for o in archive if o.get('completed_by') == staff_id]
                     completed_count = len(completed)
                     completed_sum = sum(o.get('total', 0) for o in completed)
+                    staff_earned = sum(o.get('staff_payment', calculate_staff_payment(o.get('total', 0))) for o in completed)
                     if completed_count > 0:
-                        staff_stats += f"\n🧹 *{staff.get('name')}*: {completed_count} заказов, {format_price(completed_sum)}"
+                        staff_stats += f"\n🧹 *{staff.get('name')}*: {completed_count} заказов, {format_price(completed_sum)} (выплачено {format_price(staff_earned)})"
             
-            text = f"""💰 *ФИНАНСОВАЯ СТАТИСТИКА*\n
+            text = f"""💰 *ФИНАНСОВАЯ СТАТИСТИКА*
 ━━━━━━━━━━━━━━━━━━━━━
 📊 *ОБЩАЯ ИНФОРМАЦИЯ:*
 ━━━━━━━━━━━━━━━━━━━━━
@@ -412,12 +491,18 @@ def handle_callback(call):
 💰 *ДОХОДЫ:*
 ━━━━━━━━━━━━━━━━━━━━━
 🏢 Сумма завершенных заказов: {format_price(total_completed_value)}
+🧹 Выплачено сотрудникам: {format_price(total_staff_paid)}
+💎 Прибыль компании: {format_price(total_company_profit)}
 💵 Сумма активных заказов: {format_price(total_active_value)}
 
 ━━━━━━━━━━━━━━━━━━━━━
 👥 *СТАТИСТИКА СОТРУДНИКОВ:*{staff_stats if staff_stats else '\nНет данных'}
 
 ━━━━━━━━━━━━━━━━━━━━━
+📊 *Процентное распределение:*
+🧹 Сотрудникам: {STAFF_PERCENT}%
+🏢 Компании: {COMPANY_PERCENT}%
+
 💫 *Продолжайте в том же духе!*"""
             
             bot.send_message(user_id, text, parse_mode="Markdown")
@@ -441,11 +526,13 @@ def handle_callback(call):
                         
                         completed_count = len(completed)
                         completed_sum = sum(o.get('total', 0) for o in completed)
+                        staff_earned = sum(o.get('staff_payment', calculate_staff_payment(o.get('total', 0))) for o in completed)
                         
                         text += f"🧹 *{staff.get('name')}*\n"
                         text += f"━━━━━━━━━━━━━━━━━━━━━\n"
                         text += f"✅ Выполнено заказов: {completed_count}\n"
                         text += f"💰 Сумма заказов: {format_price(completed_sum)}\n"
+                        text += f"🧹 Заработано сотрудником: {format_price(staff_earned)} ({STAFF_PERCENT}%)\n"
                         
                         if in_progress:
                             text += f"🔄 В работе: {len(in_progress)} заказов\n"
@@ -476,7 +563,7 @@ def handle_callback(call):
             bot.answer_callback_query(call.id)
         
         elif data == "manager_add_staff":
-            USERS_DATA[user_id] = {'step': 'add_staff_name'}
+            USERS_DATA[str(user_id)] = {'step': 'add_staff_name'}
             bot.send_message(user_id, "➕ *Добавление сотрудника*\n\nВведите имя сотрудника:", parse_mode="Markdown")
             bot.answer_callback_query(call.id)
         
@@ -489,13 +576,17 @@ def handle_callback(call):
                 bot.send_message(user_id, "📭 *У вас нет активных заказов*", parse_mode="Markdown")
             else:
                 for order in my_orders:
+                    status_text = "🔄 В работе" if order.get('status') == 'in_progress' else "📋 Назначен"
+                    staff_payment = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
+                    
                     text = f"""📦 *Заказ #{order.get('order_id')}*
 
 👤 Клиент: {order.get('name')}
 🏠 Адрес: {order.get('address')}
 📝 Услуга: {order.get('service_name')}
-💰 *Сумма:* {format_price(order.get('total'))}
-📊 Статус: {'В работе' if order.get('status') == 'in_progress' else 'Назначен'}
+💰 *Сумма заказа:* {format_price(order.get('total'))}
+🧹 *Ваша выплата:* {format_price(staff_payment)} ({STAFF_PERCENT}%)
+📊 Статус: {status_text}
 
 📋 Детали: {order.get('details')}"""
                     bot.send_message(user_id, text, parse_mode="Markdown", reply_markup=staff_order_keyboard(order.get('order_id')))
@@ -505,13 +596,19 @@ def handle_callback(call):
             order_id = data.split("_")[2]
             active_orders = load_active_orders()
             
+            order_found = False
             for order in active_orders:
                 if str(order.get('order_id')) == order_id and order.get('assigned_to') == str(user_id):
                     order['status'] = 'in_progress'
                     order['started_at'] = datetime.now().strftime("%Y-%m-%d %H:%M")
                     save_active_orders(active_orders)
                     bot.send_message(user_id, f"🚀 *Заказ #{order_id} начат!*\n\nУдачной работы!", parse_mode="Markdown")
+                    order_found = True
                     break
+            
+            if not order_found:
+                bot.send_message(user_id, f"❌ *Заказ #{order_id} не найден или не назначен вам*", parse_mode="Markdown")
+            
             bot.answer_callback_query(call.id)
         
         elif data.startswith("staff_complete_"):
@@ -525,20 +622,29 @@ def handle_callback(call):
                     break
             
             if order_to_complete:
-                # Удаляем из активных
                 active_orders = [o for o in active_orders if str(o.get('order_id')) != order_id]
                 save_active_orders(active_orders)
                 
-                # Добавляем в архив
                 archive = load_archive()
                 order_to_complete['status'] = 'completed'
-                order_to_complete['completed_by'] = user_id
+                order_to_complete['completed_by'] = str(user_id)
                 order_to_complete['completed_at'] = datetime.now().strftime("%Y-%m-%d %H:%M")
                 archive.append(order_to_complete)
                 save_archive(archive)
                 
-                earned = order_to_complete.get('total', 0)
-                bot.send_message(user_id, f"✅ *Заказ #{order_id} завершен!*\n\n💰 Сумма заказа: {format_price(earned)}\n\nСпасибо за работу!", parse_mode="Markdown")
+                earned = order_to_complete.get('staff_payment', calculate_staff_payment(order_to_complete.get('total', 0)))
+                order_total = order_to_complete.get('total', 0)
+                
+                bot.send_message(user_id, f"""✅ *Заказ #{order_id} завершен!*
+
+📊 *Итоги заказа:*
+💰 Сумма заказа: {format_price(order_total)}
+🧹 *Ваша выплата:* {format_price(earned)} ({STAFF_PERCENT}%)
+
+Спасибо за работу! 💫""", parse_mode="Markdown")
+            else:
+                bot.send_message(user_id, f"❌ *Заказ #{order_id} не найден или не назначен вам*", parse_mode="Markdown")
+            
             bot.answer_callback_query(call.id)
         
         elif data == "staff_completed":
@@ -550,33 +656,57 @@ def handle_callback(call):
             else:
                 text = "✅ *ВАШИ ЗАВЕРШЕННЫЕ ЗАКАЗЫ:*\n\n"
                 total_earned = 0
+                total_orders_sum = 0
                 for order in my_completed:
-                    earned = order.get('total', 0)
+                    earned = order.get('staff_payment', calculate_staff_payment(order.get('total', 0)))
+                    order_total = order.get('total', 0)
                     total_earned += earned
-                    text += f"#{order.get('order_id')} - {order.get('service_name')} - {format_price(earned)}\n"
-                text += f"\n💰 *Всего заработано: {format_price(total_earned)}*"
+                    total_orders_sum += order_total
+                    text += f"#{order.get('order_id')} - {order.get('service_name')}\n"
+                    text += f"   Сумма: {format_price(order_total)} → Выплата: {format_price(earned)} ({STAFF_PERCENT}%)\n\n"
+                
+                text += f"━━━━━━━━━━━━━━━━━━━━━\n"
+                text += f"📊 *ИТОГО:*\n"
+                text += f"💰 Сумма заказов: {format_price(total_orders_sum)}\n"
+                text += f"🧹 *Всего заработано: {format_price(total_earned)}*"
+                
                 bot.send_message(user_id, text, parse_mode="Markdown")
             bot.answer_callback_query(call.id)
         
         elif data == "staff_stats":
             archive = load_archive()
             my_completed = [o for o in archive if o.get('completed_by') == str(user_id)]
-            total_earned = sum(o.get('total', 0) for o in my_completed)
+            total_earned = sum(o.get('staff_payment', calculate_staff_payment(o.get('total', 0))) for o in my_completed)
+            total_orders_sum = sum(o.get('total', 0) for o in my_completed)
             
-            stats_text = f"""📊 *МОЯ СТАТИСТИКА*\n\n
+            avg_check = total_orders_sum // len(my_completed) if my_completed else 0
+            avg_earning = total_earned // len(my_completed) if my_completed else 0
+            
+            stats_text = f"""📊 *МОЯ СТАТИСТИКА*
+━━━━━━━━━━━━━━━━━━━━━
 ✅ Выполнено заказов: {len(my_completed)}
-💰 Заработано всего: {format_price(total_earned)}
-⭐ Средний чек: {format_price(total_earned // len(my_completed)) if my_completed else 0}
+💰 Сумма всех заказов: {format_price(total_orders_sum)}
+🧹 *Всего заработано:* {format_price(total_earned)}
+⭐ Средний чек заказа: {format_price(avg_check)}
+⭐ Средняя выплата за заказ: {format_price(avg_earning)}
+
+━━━━━━━━━━━━━━━━━━━━━
+💡 *Система оплаты:*
+🧹 Вы получаете {STAFF_PERCENT}% от суммы каждого заказа
+🏢 Компания получает {COMPANY_PERCENT}%
 
 🏆 Отличная работа! Продолжайте в том же духе!"""
             
             bot.send_message(user_id, stats_text, parse_mode="Markdown")
             bot.answer_callback_query(call.id)
+        
+        elif data == "no_action":
+            bot.answer_callback_query(call.id, "Нет доступных сотрудников", show_alert=True)
     
     except Exception as e:
         print(f"Ошибка в handle_callback: {e}")
         try:
-            bot.answer_callback_query(call.id, "Ошибка!", show_alert=True)
+            bot.answer_callback_query(call.id, "Ошибка! Попробуйте снова", show_alert=True)
         except:
             pass
 
@@ -586,101 +716,158 @@ def handle_text(message):
     text = message.text
     
     try:
-        # Авторизация сотрудника
-        if user_id in USERS_DATA and USERS_DATA[user_id].get('step') == 'staff_auth':
+        if str(user_id) in USERS_DATA and USERS_DATA[str(user_id)].get('step') == 'staff_auth':
             if text == STAFF_PASSWORD:
-                USERS_DATA[user_id] = {'role': 'staff', 'step': 'set_staff_name'}
+                USERS_DATA[str(user_id)] = {'role': 'staff', 'step': 'set_staff_name'}
                 bot.send_message(user_id, "✅ *Доступ разрешен!*\n\nВведите ваше имя:", parse_mode="Markdown")
             else:
-                bot.send_message(user_id, "❌ *Неверный пароль*", parse_mode="Markdown")
-                del USERS_DATA[user_id]
+                bot.send_message(user_id, "❌ *Неверный пароль*\n\nПопробуйте снова или введите /start", parse_mode="Markdown")
+                del USERS_DATA[str(user_id)]
         
-        # Установка имени сотрудника
-        elif user_id in USERS_DATA and USERS_DATA[user_id].get('step') == 'set_staff_name':
-            USERS_DATA[user_id]['name'] = text
-            USERS_DATA[user_id]['step'] = None
+        elif str(user_id) in USERS_DATA and USERS_DATA[str(user_id)].get('step') == 'set_staff_name':
+            if not text.strip():
+                bot.send_message(user_id, "❌ *Имя не может быть пустым*\n\nВведите ваше имя:", parse_mode="Markdown")
+                return
+            
+            USERS_DATA[str(user_id)]['name'] = text.strip()
+            USERS_DATA[str(user_id)]['step'] = None
             
             staff = load_staff()
-            # Проверяем, существует ли уже этот пользователь
             if str(user_id) not in staff:
-                staff[str(user_id)] = {'name': text, 'role': 'staff', 'registered_at': datetime.now().strftime("%Y-%m-%d %H:%M")}
+                staff[str(user_id)] = {
+                    'name': text.strip(), 
+                    'role': 'staff', 
+                    'registered_at': datetime.now().strftime("%Y-%m-%d %H:%M")
+                }
+                save_staff(staff)
+            else:
+                staff[str(user_id)]['name'] = text.strip()
                 save_staff(staff)
             
             bot.send_message(
                 user_id,
-                f"✅ *Добро пожаловать, {text}!*\n\nВы вошли как сотрудник.",
+                f"""✅ *Добро пожаловать, {text.strip()}!*
+
+Вы вошли как сотрудник.
+
+📊 *Система оплаты:*
+🧹 Вы получаете *{STAFF_PERCENT}%* от суммы каждого выполненного заказа
+
+Используйте меню для работы с заказами:""",
                 parse_mode="Markdown",
                 reply_markup=staff_menu_keyboard()
             )
         
-        # Авторизация менеджера
-        elif user_id in USERS_DATA and USERS_DATA[user_id].get('step') == 'manager_auth':
+        elif str(user_id) in USERS_DATA and USERS_DATA[str(user_id)].get('step') == 'manager_auth':
             if text == MANAGER_PASSWORD:
-                USERS_DATA[user_id] = {'role': 'manager', 'step': 'set_manager_name'}
+                USERS_DATA[str(user_id)] = {'role': 'manager', 'step': 'set_manager_name'}
                 bot.send_message(user_id, "✅ *Доступ разрешен!*\n\nВведите ваше имя:", parse_mode="Markdown")
             else:
-                bot.send_message(user_id, "❌ *Неверный пароль*", parse_mode="Markdown")
-                del USERS_DATA[user_id]
+                bot.send_message(user_id, "❌ *Неверный пароль*\n\nПопробуйте снова или введите /start", parse_mode="Markdown")
+                del USERS_DATA[str(user_id)]
         
-        # Установка имени менеджера
-        elif user_id in USERS_DATA and USERS_DATA[user_id].get('step') == 'set_manager_name':
-            USERS_DATA[user_id]['name'] = text
-            USERS_DATA[user_id]['step'] = None
+        elif str(user_id) in USERS_DATA and USERS_DATA[str(user_id)].get('step') == 'set_manager_name':
+            if not text.strip():
+                bot.send_message(user_id, "❌ *Имя не может быть пустым*\n\nВведите ваше имя:", parse_mode="Markdown")
+                return
+            
+            USERS_DATA[str(user_id)]['name'] = text.strip()
+            USERS_DATA[str(user_id)]['step'] = None
             
             staff = load_staff()
             if str(user_id) not in staff:
-                staff[str(user_id)] = {'name': text, 'role': 'manager', 'registered_at': datetime.now().strftime("%Y-%m-%d %H:%M")}
+                staff[str(user_id)] = {
+                    'name': text.strip(), 
+                    'role': 'manager', 
+                    'registered_at': datetime.now().strftime("%Y-%m-%d %H:%M")
+                }
+                save_staff(staff)
+            else:
+                staff[str(user_id)]['name'] = text.strip()
                 save_staff(staff)
             
             bot.send_message(
                 user_id,
-                f"✅ *Добро пожаловать, {text}!*\n\nВы вошли как менеджер.",
+                f"""✅ *Добро пожаловать, {text.strip()}!*
+
+Вы вошли как менеджер.
+
+📊 *Система оплаты:*
+🧹 Сотрудники получают *{STAFF_PERCENT}%* от суммы заказов
+🏢 Компания получает *{COMPANY_PERCENT}%*
+
+Используйте меню для управления заказами:""",
                 parse_mode="Markdown",
                 reply_markup=manager_menu_keyboard()
             )
         
-        # Добавление сотрудника менеджером
-        elif user_id in USERS_DATA and USERS_DATA[user_id].get('step') == 'add_staff_name':
-            USERS_DATA[user_id]['new_staff_name'] = text
-            USERS_DATA[user_id]['step'] = 'add_staff_phone'
-            bot.send_message(user_id, "📱 *Введите номер телефона сотрудника:*", parse_mode="Markdown")
+        elif str(user_id) in USERS_DATA and USERS_DATA[str(user_id)].get('step') == 'add_staff_name':
+            if not text.strip():
+                bot.send_message(user_id, "❌ *Имя не может быть пустым*\n\nВведите имя сотрудника:", parse_mode="Markdown")
+                return
+            
+            USERS_DATA[str(user_id)]['new_staff_name'] = text.strip()
+            USERS_DATA[str(user_id)]['step'] = 'add_staff_phone'
+            bot.send_message(user_id, "📱 *Введите номер телефона сотрудника:*\n\n_Например: +7 999 123-45-67_", parse_mode="Markdown")
         
-        elif user_id in USERS_DATA and USERS_DATA[user_id].get('step') == 'add_staff_phone':
-            name = USERS_DATA[user_id]['new_staff_name']
-            phone = text
+        elif str(user_id) in USERS_DATA and USERS_DATA[str(user_id)].get('step') == 'add_staff_phone':
+            name = USERS_DATA[str(user_id)]['new_staff_name']
+            phone = text.strip()
             staff_password = str(random.randint(100000, 999999))
             
             staff = load_staff()
-            # Создаем новый ID для сотрудника
-            new_id = str(max([int(k) for k in staff.keys() if k.isdigit()] + [0]) + 1)
+            existing_ids = [int(k) for k in staff.keys() if k.isdigit()]
+            new_id = str(max(existing_ids) + 1 if existing_ids else 1001)
+            
             staff[new_id] = {
                 'name': name,
                 'phone': phone,
                 'role': 'staff',
                 'password': staff_password,
-                'created_by': user_id,
+                'created_by': str(user_id),
                 'created_at': datetime.now().strftime("%Y-%m-%d %H:%M")
             }
             save_staff(staff)
             
             bot.send_message(
                 user_id,
-                f"✅ *Сотрудник добавлен!*\n\n👤 Имя: {name}\n📞 Телефон: {phone}\n🔑 Пароль: {staff_password}\n\nПередайте пароль сотруднику для входа.",
+                f"""✅ *Сотрудник добавлен!*
+
+👤 Имя: {name}
+📞 Телефон: {phone}
+🔑 Пароль: {staff_password}
+
+📊 *Система оплаты:*
+🧹 Сотрудник будет получать {STAFF_PERCENT}% от суммы каждого выполненного заказа
+
+Передайте пароль сотруднику для входа.""",
                 parse_mode="Markdown"
             )
             
-            del USERS_DATA[user_id]
+            del USERS_DATA[str(user_id)]
+        
+        elif str(user_id) not in USERS_DATA:
+            bot.send_message(
+                user_id,
+                "👋 *Для начала работы используйте команду /start*",
+                parse_mode="Markdown",
+                reply_markup=main_keyboard()
+            )
     
     except Exception as e:
         print(f"Ошибка в handle_text: {e}")
-        bot.send_message(user_id, f"❌ Произошла ошибка. Попробуйте позже.", parse_mode="Markdown")
+        bot.send_message(user_id, "❌ Произошла ошибка. Попробуйте позже.", parse_mode="Markdown")
 
 print("=" * 60)
-print("🤖 БОТ ДЛЯ ПЕРСОНАЛА ЗАПУЩЕН!")
+print("🤖 БОТ ДЛЯ ПЕРСОНАЛА 'С ЛЮБОВЬЮ' ЗАПУЩЕН!")
 print("=" * 60)
 print("📌 ПАРОЛИ:")
 print("   Менеджер: manager2026")
 print("   Сотрудник: staff2026")
+print("=" * 60)
+print(f"💰 СИСТЕМА ОПЛАТЫ:")
+print(f"   🧹 Сотрудник получает {STAFF_PERCENT}% от суммы заказа")
+print(f"   🏢 Компания получает {COMPANY_PERCENT}% от суммы заказа")
 print("=" * 60)
 print("📂 ОБЩАЯ ПАПКА:", SHARED_FOLDER)
 print("=" * 60)
